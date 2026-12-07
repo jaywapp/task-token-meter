@@ -239,7 +239,17 @@ public sealed class AdapterCliRuntime : ICliRuntime
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(capability));
         hash.AppendData([0]);
-        hash.AppendData(File.ReadAllBytes(path));
+        // Hash in chunks so a large source is never held in memory whole. FileShare.Read mirrors the
+        // sharing mode File.ReadAllBytes opens the source with.
+        using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.SequentialScan);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+        }
+
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
