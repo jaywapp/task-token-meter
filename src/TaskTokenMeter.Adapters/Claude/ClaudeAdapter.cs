@@ -113,11 +113,12 @@ public sealed class ClaudeAdapter : IUsageAdapter
             return UnsupportedResult("unsupported_provider_version");
         }
 
-        var captured = paths.Select(Capture).ToArray();
-        return Parse(captured);
+        // Capture lazily: each source is parsed into records right after it is read, so only one
+        // file's text is alive at a time instead of the whole corpus.
+        return Parse(paths.Select(Capture));
     }
 
-    private ClaudeReadResult Parse(IReadOnlyList<CapturedSource> sources)
+    private ClaudeReadResult Parse(IEnumerable<CapturedSource> sources)
     {
         var parseState = new ParseState();
         foreach (var source in sources)
@@ -871,6 +872,24 @@ public sealed class ClaudeAdapter : IUsageAdapter
     {
         var sourceIssues = parseState.SourceDiagnostics.Count(IsSourceIntegrityDiagnostic);
         var turns = new List<ClaudeTurnObservation>();
+        // Resolving a Git root walks the filesystem; calls repeat the same few cwd values, so resolve
+        // each distinct recorded directory once per read.
+        var gitRootByCwd = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? ResolveGitRoot(string? cwd)
+        {
+            if (cwd is null)
+            {
+                return null;
+            }
+
+            if (!gitRootByCwd.TryGetValue(cwd, out var root))
+            {
+                root = WorkspaceRoot.TryFindGitRoot(cwd);
+                gitRootByCwd[cwd] = root;
+            }
+
+            return root;
+        }
 
         foreach (var turnGroup in calls
                      .Where(call => call.Context is not null && call.Kind != CallKind.MissingCallIdentity)
@@ -950,7 +969,7 @@ public sealed class ClaudeAdapter : IUsageAdapter
             // canonical workspace (rare — a mid-turn directory change) leave it unknown rather than
             // guessing, with a diagnostic so the ambiguity is visible instead of silent.
             var workspaceCandidates = turnCalls
-                .Select(call => WorkspaceRoot.TryFindGitRoot(call.Cwd))
+                .Select(call => ResolveGitRoot(call.Cwd))
                 .Where(root => root is not null)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();

@@ -305,19 +305,23 @@ public sealed class CodexUsageAdapter : IUsageAdapter
         IReadOnlyDictionary<string, SessionMetadata> metadata,
         IReadOnlyDictionary<string, string?> turnCwd)
     {
+        // Resolving a Git root walks the filesystem; turns repeat the same few cwd values, so resolve
+        // each distinct recorded directory once per read.
+        var gitRootByCwd = new Dictionary<string, string?>(StringComparer.Ordinal);
         return executions
             .GroupBy(
                 static execution => (execution.RootSessionId, execution.RootTurnId),
                 RootKeyComparer.Instance)
             .OrderBy(static group => group.Min(static execution => execution.Sequence))
-            .Select(group => BuildRootTurn(group.ToArray(), metadata, turnCwd))
+            .Select(group => BuildRootTurn(group.ToArray(), metadata, turnCwd, gitRootByCwd))
             .ToArray();
     }
 
     private CodexTurnResult BuildRootTurn(
         IReadOnlyList<ExecutionProjection> executions,
         IReadOnlyDictionary<string, SessionMetadata> metadata,
-        IReadOnlyDictionary<string, string?> turnCwd)
+        IReadOnlyDictionary<string, string?> turnCwd,
+        Dictionary<string, string?> gitRootByCwd)
     {
         var rootSessionId = executions[0].RootSessionId;
         var rootTurnId = executions[0].RootTurnId;
@@ -339,7 +343,18 @@ public sealed class CodexUsageAdapter : IUsageAdapter
                 var cwd = turnCwd.TryGetValue(execution.TurnId, out var fromTurn) && fromTurn is not null
                     ? fromTurn
                     : metadata.TryGetValue(execution.ThreadId, out var sessionMetadata) ? sessionMetadata.Cwd : null;
-                return WorkspaceRoot.TryFindGitRoot(cwd);
+                if (cwd is null)
+                {
+                    return null;
+                }
+
+                if (!gitRootByCwd.TryGetValue(cwd, out var gitRoot))
+                {
+                    gitRoot = WorkspaceRoot.TryFindGitRoot(cwd);
+                    gitRootByCwd[cwd] = gitRoot;
+                }
+
+                return gitRoot;
             })
             .Where(root => root is not null)
             .Distinct(StringComparer.OrdinalIgnoreCase)
